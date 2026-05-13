@@ -1,21 +1,22 @@
 import time, requests, schedule, threading
 from datetime import datetime
 
-# ===== НАСТРОЙКИ — замени на свои =====
-BOT_TOKEN = "8538435100:AAHE2bdB6OZsx19IU7sOsHMuwsWqwvMMQbM"   # токен от @BotFather
-CHAT_ID   = "8538435100"                  # твой ID от @userinfobot
-LAT       = "54.9885"                    # широта Омска
-LON       = "73.3242"                    # долгота Омска
+
+BOT_TOKEN = "8538435100:AAHE2bdB6OZsx19IU7sOsHMuwsWqwvMMQbM"
+LAT       = "54.9885"
+LON       = "73.3242"
 CITY_NAME = "Омск"
-THRESHOLD = 70                           # порог вероятности дождя %
-# ======================================
+THRESHOLD = 70
+
+# ID владельца — только ему приходят уведомления о дожде
+OWNER_ID  = "5292612901"
 
 notified = False
 
 
-def send_message(text):
+def send_message(chat_id, text):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    requests.post(url, json={"chat_id": CHAT_ID, "text": text}, timeout=10)
+    requests.post(url, json={"chat_id": chat_id, "text": text}, timeout=10)
 
 
 def get_updates(offset=None):
@@ -38,6 +39,40 @@ def get_rain_forecast():
     r = requests.get(url, timeout=10)
     r.raise_for_status()
     return r.json()
+
+
+def get_current_weather():
+    url = (
+        "https://api.open-meteo.com/v1/forecast"
+        f"?latitude={LAT}&longitude={LON}"
+        "&current=temperature_2m,relative_humidity_2m,wind_speed_10m,"
+        "weather_code,apparent_temperature,precipitation"
+        "&timezone=auto"
+    )
+    r = requests.get(url, timeout=10)
+    r.raise_for_status()
+    return r.json()
+
+
+def weather_code_to_emoji(code):
+    if code == 0:
+        return "☀️ Ясно"
+    elif code in [1, 2, 3]:
+        return "⛅ Облачно"
+    elif code in [45, 48]:
+        return "🌫 Туман"
+    elif code in [51, 53, 55]:
+        return "🌦 Морось"
+    elif code in [61, 63, 65]:
+        return "🌧 Дождь"
+    elif code in [71, 73, 75]:
+        return "❄️ Снег"
+    elif code in [80, 81, 82]:
+        return "🌧 Ливень"
+    elif code in [95, 96, 99]:
+        return "⛈ Гроза"
+    else:
+        return "🌡 Неизвестно"
 
 
 def check_rain():
@@ -72,7 +107,7 @@ def check_rain():
                 f"💧 Осадки: {rain_info['mm']} мм\n\n"
                 f"☂️ Возьми зонт!"
             )
-            send_message(msg)
+            send_message(OWNER_ID, msg)
             notified = True
             print(f"[{datetime.now().strftime('%H:%M')}] Уведомление отправлено!")
 
@@ -103,20 +138,38 @@ def handle_commands():
 
                 if text == "/start":
                     send_message(
-                        f"✅ Бот запущен!\n"
-                        f"📍 Город: {CITY_NAME}\n"
-                        f"🔔 Порог вероятности: {THRESHOLD}%\n"
-                        f"⏱ Проверка каждые 20 минут\n\n"
+                        chat_id,
+                        f"✅ Привет! Я погодный бот!\n"
+                        f"📍 Город: {CITY_NAME}\n\n"
                         f"Команды:\n"
-                        f"/check — проверить прямо сейчас\n"
-                        f"/status — текущий статус"
+                        f"/weather — текущая погода\n"
+                        f"/check — проверить дождь сейчас\n"
+                        f"/status — ожидается ли дождь"
                     )
+                elif text == "/weather":
+                    try:
+                        data = get_current_weather()
+                        c = data["current"]
+                        code = c["weather_code"]
+                        reply = (
+                            f"{weather_code_to_emoji(code)}\n\n"
+                            f"📍 {CITY_NAME}\n"
+                            f"🌡 Температура: {c['temperature_2m']}°C\n"
+                            f"🤔 Ощущается как: {c['apparent_temperature']}°C\n"
+                            f"💧 Влажность: {c['relative_humidity_2m']}%\n"
+                            f"💨 Ветер: {c['wind_speed_10m']} км/ч\n"
+                            f"🌧 Осадки: {c['precipitation']} мм\n"
+                        )
+                        send_message(chat_id, reply)
+                    except Exception as e:
+                        send_message(chat_id, f"Ошибка получения погоды: {e}")
+
                 elif text == "/check":
-                    send_message("🔍 Проверяю прогноз...")
+                    send_message(chat_id, "🔍 Проверяю прогноз...")
                     check_rain()
                 elif text == "/status":
                     s = "🔴 Дождь ожидается" if notified else "🟢 Дождя не ожидается"
-                    send_message(f"{s}\n📍 {CITY_NAME}\n📊 Порог: {THRESHOLD}%")
+                    send_message(chat_id, f"{s}\n📍 {CITY_NAME}\n📊 Порог: {THRESHOLD}%")
 
         except Exception as e:
             print(f"Ошибка команд: {e}")

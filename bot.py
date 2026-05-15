@@ -1,191 +1,123 @@
-import time, requests, schedule, threading
-from datetime import datetime
+import asyncio
+import logging
+import os
+from datetime import date, datetime
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+from telegram import Bot, Update
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+import pytz
+
+# ==================== НАСТРОЙКИ ====================
+
+BOT_TOKEN = os.environ["8716585327:AAFUUWFbIax52_TD70wLzh4uAzXOpytd37s"]  # Вставь в Railway: Settings → Variables
+USER_CHAT_ID = "1504699125"            # Chat ID получателя
+
+START_DATE = date(2025, 1, 1)
+
+WISHES = [
+    "Таня, чтобы холодильник тайно давал тебе премии за выносливость, блять.",
+    "Таня, чтобы носки устраивали свидания без твоего участия и приходили счастливыми, охуенно.",
+    "Таня, чтобы кофе бодрил, а не орал по утрам, сука.",
+    "Таня, чтобы зонтик открывался только для романтики и пиццы, ебать.",
+    "Таня, чтобы кот под расписку приносил удачу и тортики, блять.",
+    "Таня, чтобы лифт пел хиты и доставлял только хорошие новости, охуенно.",
+    "Таня, чтобы будильник давал бонусные пять минут и комплименты, сука.",
+    "Таня, чтобы дорожные пробки растворялись в мятном мороженом, ебануть.",
+    "Таня, чтобы ботинки возвращались с сувенирами и извинялись за запах, блять.",
+    "Таня, чтобы почтовый ящик носил шапку и приносил только счастье, охуенно.",
+    "Таня, чтобы твоя тень иногда делала за тебя йогу, сука.",
+    "Таня, чтобы зеркала хвалили и не обсуждали твой утренний вид, ебать.",
+    "Таня, чтобы пылесос уносил проблемы и возвращал вдохновение, блять.",
+    "Таня, чтобы гаджеты перезагружались вместе с плохим настроением, охуенно.",
+    "Таня, чтобы чайник свистел только от радости и скидок, сука.",
+    "Таня, чтобы лавка у подъезда продавала удачу по акции, ебануть.",
+    "Таня, чтобы облака падали паспортами счастья, блять.",
+    "Таня, чтобы диван выдавал дипломы за комфорт и обнимал, охуенно.",
+    "Таня, чтобы маршрутки пели серенаду и останавливали время, сука.",
+    "Таня, чтобы холодильник напоминал «ты красавица» перед выходом, ебать.",
+    "Таня, чтобы твои фото смеялись вместе с тобой, блять.",
+    "Таня, чтобы лужи отражали не дожди, а обещания приключений, охуенно.",
+    "Таня, чтобы зонтики дарили конфетти в дождь и оправдания плохой погоде, сука.",
+    "Таня, чтобы твой кошелёк шептал «бери отпуск», ебануть.",
+    "Таня, чтобы жизнь была смешной каруселью и постоянно платила чаевые, блять.",
+]
+
+# ===================================================
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+MOSCOW_TZ = pytz.timezone("Europe/Moscow")
 
 
-BOT_TOKEN = "8538435100:AAHE2bdB6OZsx19IU7sOsHMuwsWqwvMMQbM"
-LAT       = "54.9885"
-LON       = "73.3242"
-CITY_NAME = "Омск"
-THRESHOLD = 70
-
-# ID владельца — только ему приходят уведомления о дожде
-OWNER_ID  = "5292612901"
-
-notified = False
+def get_todays_wish():
+    today = datetime.now(MOSCOW_TZ).date()
+    days_passed = (today - START_DATE).days
+    index = days_passed % len(WISHES)
+    return WISHES[index], index
 
 
-def send_message(chat_id, text):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    requests.post(url, json={"chat_id": chat_id, "text": text}, timeout=10)
+async def send_daily_wish(bot: Bot):
+    wish, index = get_todays_wish()
+    await bot.send_message(chat_id=USER_CHAT_ID, text=wish)
+    logger.info(f"Отправлено пожелание #{index + 1}: {wish}")
 
 
-def get_updates(offset=None):
-    url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
-    params = {"timeout": 30}
-    if offset:
-        params["offset"] = offset
-    r = requests.get(url, params=params, timeout=35)
-    return r.json()
+# --- Команды для ручной отправки ---
+
+async def cmd_send(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """
+    Команда /send <текст> — отправляет произвольное сообщение Тане.
+    Пишешь боту: /send Привет, Таня!
+    """
+    if not context.args:
+        await update.message.reply_text("Напиши текст после команды, например:\n/send Привет, Таня!")
+        return
+
+    text = " ".join(context.args)
+    await context.bot.send_message(chat_id=USER_CHAT_ID, text=text)
+    await update.message.reply_text("✅ Отправлено!")
+    logger.info(f"Ручная отправка: {text}")
 
 
-def get_rain_forecast():
-    url = (
-        "https://api.open-meteo.com/v1/forecast"
-        f"?latitude={LAT}&longitude={LON}"
-        "&hourly=precipitation_probability,precipitation"
-        "&forecast_days=1"
-        "&timezone=auto"
+async def cmd_today(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Команда /today — отправляет сегодняшнее пожелание прямо сейчас."""
+    await send_daily_wish(context.bot)
+    await update.message.reply_text("✅ Сегодняшнее пожелание отправлено!")
+
+
+async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(
+        "Привет! Команды:\n"
+        "/send <текст> — отправить своё сообщение Тане\n"
+        "/today — отправить сегодняшнее пожелание прямо сейчас"
     )
-    r = requests.get(url, timeout=10)
-    r.raise_for_status()
-    return r.json()
 
 
-def get_current_weather():
-    url = (
-        "https://api.open-meteo.com/v1/forecast"
-        f"?latitude={LAT}&longitude={LON}"
-        "&current=temperature_2m,relative_humidity_2m,wind_speed_10m,"
-        "weather_code,apparent_temperature,precipitation"
-        "&timezone=auto"
+async def main():
+    app = Application.builder().token(BOT_TOKEN).build()
+
+    # Регистрируем команды
+    app.add_handler(CommandHandler("start", cmd_start))
+    app.add_handler(CommandHandler("send", cmd_send))
+    app.add_handler(CommandHandler("today", cmd_today))
+
+    # Планировщик — каждый день в 16:00 по Москве
+    scheduler = AsyncIOScheduler(timezone=MOSCOW_TZ)
+    scheduler.add_job(
+        send_daily_wish,
+        args=[app.bot],
+        trigger=CronTrigger(hour=16, minute=0, timezone=MOSCOW_TZ),
     )
-    r = requests.get(url, timeout=10)
-    r.raise_for_status()
-    return r.json()
 
-
-def weather_code_to_emoji(code):
-    if code == 0:
-        return "☀️ Ясно"
-    elif code in [1, 2, 3]:
-        return "⛅ Облачно"
-    elif code in [45, 48]:
-        return "🌫 Туман"
-    elif code in [51, 53, 55]:
-        return "🌦 Морось"
-    elif code in [61, 63, 65]:
-        return "🌧 Дождь"
-    elif code in [71, 73, 75]:
-        return "❄️ Снег"
-    elif code in [80, 81, 82]:
-        return "🌧 Ливень"
-    elif code in [95, 96, 99]:
-        return "⛈ Гроза"
-    else:
-        return "🌡 Неизвестно"
-
-
-def check_rain():
-    global notified
-    try:
-        data   = get_rain_forecast()
-        hours  = data["hourly"]["time"]
-        prob   = data["hourly"]["precipitation_probability"]
-        precip = data["hourly"]["precipitation"]
-
-        now = datetime.now()
-        rain_soon = False
-        rain_info = {}
-
-        for i, t in enumerate(hours):
-            hour_dt  = datetime.fromisoformat(t)
-            diff_min = (hour_dt - now).total_seconds() / 60
-            if 0 < diff_min <= 120 and prob[i] >= THRESHOLD:
-                rain_soon = True
-                rain_info = {
-                    "time": t[11:16],
-                    "prob": prob[i],
-                    "mm":   precip[i],
-                }
-                break
-
-        if rain_soon and not notified:
-            msg = (
-                f"🌧 Ожидается дождь в {CITY_NAME}!\n\n"
-                f"⏰ Время: ~{rain_info['time']}\n"
-                f"📊 Вероятность: {rain_info['prob']}%\n"
-                f"💧 Осадки: {rain_info['mm']} мм\n\n"
-                f"☂️ Возьми зонт!"
-            )
-            send_message(OWNER_ID, msg)
-            notified = True
-            print(f"[{datetime.now().strftime('%H:%M')}] Уведомление отправлено!")
-
-        elif not rain_soon:
-            if notified:
-                print(f"[{datetime.now().strftime('%H:%M')}] Дождя нет, флаг сброшен")
-            notified = False
-
-        print(f"[{datetime.now().strftime('%H:%M')}] Проверка выполнена. Дождь: {rain_soon}")
-
-    except Exception as e:
-        print(f"Ошибка проверки погоды: {e}")
-
-
-def handle_commands():
-    offset = None
-    while True:
-        try:
-            updates = get_updates(offset)
-            for update in updates.get("result", []):
-                offset = update["update_id"] + 1
-                msg = update.get("message", {})
-                text = msg.get("text", "")
-                chat_id = msg.get("chat", {}).get("id")
-
-                if not chat_id:
-                    continue
-
-                if text == "/start":
-                    send_message(
-                        chat_id,
-                        f"✅ Привет! Я погодный бот!\n"
-                        f"📍 Город: {CITY_NAME}\n\n"
-                        f"Команды:\n"
-                        f"/weather — текущая погода\n"
-                        f"/check — проверить дождь сейчас\n"
-                        f"/status — ожидается ли дождь"
-                    )
-                elif text == "/weather":
-                    try:
-                        data = get_current_weather()
-                        c = data["current"]
-                        code = c["weather_code"]
-                        reply = (
-                            f"{weather_code_to_emoji(code)}\n\n"
-                            f"📍 {CITY_NAME}\n"
-                            f"🌡 Температура: {c['temperature_2m']}°C\n"
-                            f"🤔 Ощущается как: {c['apparent_temperature']}°C\n"
-                            f"💧 Влажность: {c['relative_humidity_2m']}%\n"
-                            f"💨 Ветер: {c['wind_speed_10m']} км/ч\n"
-                            f"🌧 Осадки: {c['precipitation']} мм\n"
-                        )
-                        send_message(chat_id, reply)
-                    except Exception as e:
-                        send_message(chat_id, f"Ошибка получения погоды: {e}")
-
-                elif text == "/check":
-                    send_message(chat_id, "🔍 Проверяю прогноз...")
-                    check_rain()
-                elif text == "/status":
-                    s = "🔴 Дождь ожидается" if notified else "🟢 Дождя не ожидается"
-                    send_message(chat_id, f"{s}\n📍 {CITY_NAME}\n📊 Порог: {THRESHOLD}%")
-
-        except Exception as e:
-            print(f"Ошибка команд: {e}")
-            time.sleep(5)
-
-
-def run_schedule():
-    schedule.every(20).minutes.do(check_rain)
-    check_rain()
-    while True:
-        schedule.run_pending()
-        time.sleep(30)
+    async with app:
+        scheduler.start()
+        logger.info("Бот запущен. Пожелания в 16:00 по Москве.")
+        await app.start()
+        await app.updater.start_polling()
+        await asyncio.Event().wait()
 
 
 if __name__ == "__main__":
-    print("Бот запущен! Нажми Ctrl+C чтобы остановить.")
-    print(f"Город: {CITY_NAME} | Порог: {THRESHOLD}%")
-    threading.Thread(target=run_schedule, daemon=True).start()
-    handle_commands()
+    asyncio.run(main())
